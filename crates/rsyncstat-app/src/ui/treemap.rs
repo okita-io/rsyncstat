@@ -9,6 +9,10 @@ pub struct TileActions<'a> {
     pub notice: &'a mut Option<String>,
     /// Show "Select parent directory" in the tile context menu (source pane).
     pub select_parent_menu: bool,
+    /// One-way copy of this tile's path to the other pane (same rules as the toolbar).
+    pub selection_copy_label: &'static str,
+    pub selection_copy_enabled: bool,
+    pub request_selection_copy: &'a mut bool,
 }
 
 pub fn treemap_view(
@@ -216,6 +220,10 @@ pub(super) fn paint_node(
     let this_rel = rel_within_root(path);
     let rel = this_rel.join("/");
     let partner_here = partner_highlight_rel == Some(this_rel.as_slice());
+    let pointer_here = path_hovered(hover, path);
+    let tile_glow = |base: Color32, outline: Option<Color32>| {
+        tile_hover_glows(base, partner_here, pointer_here, outline)
+    };
     let mark = if node.is_dir {
         None
     } else {
@@ -269,16 +277,7 @@ pub(super) fn paint_node(
         }
     } else if node.is_dir {
         let color = color_from_rgb(readable_color_rgb(&node.name)).gamma_multiply(0.85);
-        paint_tile_gradient(
-            painter,
-            grid,
-            tile,
-            color,
-            &DitherGlows {
-                outline: None,
-                hover: partner_here.then_some(color),
-            },
-        );
+        paint_tile_gradient(painter, grid, tile, color, &tile_glow(color, None));
     } else {
         let color = color_from_rgb(file_color_rgb(&node.name));
         paint_tile_gradient(
@@ -286,16 +285,13 @@ pub(super) fn paint_node(
             grid,
             tile,
             color,
-            &DitherGlows {
-                outline: mark.map(match_color),
-                hover: partner_here.then_some(color),
-            },
+            &tile_glow(color, mark.map(match_color)),
         );
     }
 
     // A nested folder and an excluded file have no dither fill of their own.
     // The hover still stipples the same Bayer cells, in that box's color.
-    if (nest || node.excluded) && partner_here {
+    if (nest || node.excluded) && (partner_here || pointer_here) {
         let color = if node.excluded {
             ui.visuals().weak_text_color()
         } else {
@@ -305,10 +301,7 @@ pub(super) fn paint_node(
             painter,
             grid,
             if nest { rect } else { tile },
-            &DitherGlows {
-                outline: None,
-                hover: Some(color),
-            },
+            &tile_hover_glows(color, partner_here, pointer_here, None),
         );
     }
     if !nest {
@@ -326,6 +319,29 @@ pub(super) fn paint_node(
             other_files.is_some(),
             actions,
         );
+    }
+}
+
+fn path_hovered(hover: &Option<Vec<String>>, path: &[String]) -> bool {
+    hover.as_deref() == Some(path)
+}
+
+fn tile_hover_glows(
+    base: Color32,
+    partner_here: bool,
+    pointer_here: bool,
+    outline: Option<Color32>,
+) -> DitherGlows {
+    let on = partner_here || pointer_here;
+    let bright = if partner_here {
+        HOVER_BRIGHT
+    } else {
+        POINTER_HOVER_BRIGHT
+    };
+    DitherGlows {
+        outline,
+        hover: on.then_some(base),
+        hover_bright: bright,
     }
 }
 
@@ -379,6 +395,11 @@ pub(super) fn track_pointer(
             let mut parent = path.to_vec();
             parent.pop();
             *selected = Some(parent);
+            ui.close();
+        }
+        if actions.selection_copy_enabled && ui.button(actions.selection_copy_label).clicked() {
+            *selected = Some(path.to_vec());
+            *actions.request_selection_copy = true;
             ui.close();
         }
         ui.separator();

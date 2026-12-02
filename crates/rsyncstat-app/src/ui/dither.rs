@@ -45,6 +45,8 @@ pub(super) const BAYER4: [[u8; 4]; 4] =
 pub(super) struct DitherGlows {
     pub(super) outline: Option<Color32>,
     pub(super) hover: Option<Color32>,
+    /// Multiplier for hovered Bayer cells when `hover` is set.
+    pub(super) hover_bright: f32,
 }
 
 /// Each box shades from its own color at the top edge to 30% darker at the
@@ -83,6 +85,7 @@ pub(super) fn paint_dither(
     let cells = DitherGlows {
         outline: None,
         hover: glows.hover,
+        hover_bright: glows.hover_bright,
     };
     if let Some(mesh) = dither_mesh(rect, grid, fill, &cells) {
         painter.add(mesh);
@@ -140,7 +143,9 @@ pub(super) fn dither_mesh(
                 )
             });
             if glows.hover.is_some_and(|_| dither_lit(HOVER_DITHER, bayer)) {
-                color = glows.hover.map(|base| shade_brighter(base, HOVER_BRIGHT));
+                color = glows
+                    .hover
+                    .map(|base| shade_brighter(base, glows.hover_bright));
             }
             if let Some(color) = color {
                 push_solid_quad(

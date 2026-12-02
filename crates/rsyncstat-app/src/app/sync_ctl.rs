@@ -168,23 +168,27 @@ impl RsyncStatApp {
     }
 
     pub(super) fn start_selection_copy(&mut self, from: ActivePane) {
-        if self.syncing || !self.folders_idle() {
+        if !self.folders_idle() {
             return;
         }
+        match self.build_selection_copy(from) {
+            Ok(job) => self.enqueue_copy(job),
+            Err(message) => self.sync_status = message,
+        }
+    }
+
+    fn build_selection_copy(&self, from: ActivePane) -> Result<copy_queue::QueuedCopy, String> {
         let (Some(source_tree), Some(target_tree)) =
             (self.source.tree.as_ref(), self.target.tree.as_ref())
         else {
-            self.sync_status = "Scan both folders before copying.".to_string();
-            return;
+            return Err("Scan both folders before copying.".to_string());
         };
         let pane = self.pane(from);
         let Some(path) = pane.selected_path.clone() else {
-            self.sync_status = "Select a file or folder to copy.".to_string();
-            return;
+            return Err("Select a file or folder to copy.".to_string());
         };
         let Some(node) = pane.tree.as_ref().and_then(|tree| tree.find_by_path(&path)) else {
-            self.sync_status = "Selection is no longer in the scan.".to_string();
-            return;
+            return Err("Selection is no longer in the scan.".to_string());
         };
         let rel = ui::rel_within_root(&path).join("/");
         let is_dir = node.is_dir;
@@ -207,13 +211,44 @@ impl RsyncStatApp {
             rsyncstat_plan::plan_subset(source_tree, target_tree, &rules, &rel, is_dir, direction);
         if plan.copy_count() == 0 {
             if node.excluded {
-                self.sync_status = "Selection is excluded by the current filters.".to_string();
-            } else {
-                self.sync_status = format!("Nothing to copy {label} for this selection.");
+                return Err("Selection is excluded by the current filters.".to_string());
             }
+            return Err(format!("Nothing to copy {label} for this selection."));
+        }
+        Ok(copy_queue::QueuedCopy {
+            plan,
+            verb: format!("Copying {label}"),
+        })
+    }
+
+    fn enqueue_copy(&mut self, job: copy_queue::QueuedCopy) {
+        if self.syncing {
+            let waiting = self.copy_queue.push(job);
+            let suffix = if waiting == 1 {
+                String::new()
+            } else {
+                format!(" ({waiting} waiting)")
+            };
+            self.sync_status =
+                format!("Queued selection copy{suffix}. Current copy still running…");
             return;
         }
-        self.begin_sync(plan, &format!("Copying {label}"));
+        self.begin_sync(job.plan, &job.verb);
+    }
+
+    fn queue_suffix(&self) -> String {
+        if self.copy_queue.is_empty() {
+            String::new()
+        } else {
+            format!(" (+{} queued)", self.copy_queue.len())
+        }
+    }
+
+    fn start_next_queued_copy(&mut self) {
+        let Some(next) = self.copy_queue.pop() else {
+            return;
+        };
+        self.begin_sync(next.plan, &next.verb);
     }
 
     fn begin_sync(&mut self, plan: SyncPlan, verb: &str) {
@@ -250,7 +285,7 @@ impl RsyncStatApp {
     }
 
     pub(super) fn selection_copy_enabled(&self, pane: ActivePane) -> bool {
-        if self.syncing || !self.folders_idle() {
+        if !self.folders_idle() {
             return false;
         }
         if self.source.tree.is_none()
@@ -269,6 +304,7 @@ impl RsyncStatApp {
         };
         cancel.store(true, Ordering::Relaxed);
         self.sync_stop_requested = true;
+        self.copy_queue.clear();
         self.sync_status = "Stopping after the current file…".to_string();
     }
 
@@ -282,7 +318,8 @@ impl RsyncStatApp {
             match rx.try_recv() {
                 Ok(SyncEvent::Progress { done, total, rel }) => {
                     active = true;
-                    self.sync_status = format!("Syncing {done}/{total} — {rel}");
+                    self.sync_status =
+                        format!("Syncing {done}/{total} — {rel}{}", self.queue_suffix());
                 }
                 Ok(SyncEvent::Log(line)) => {
                     active = true;
@@ -330,6 +367,7 @@ impl RsyncStatApp {
                         )
                     };
                     self.mismatched_files = report.mismatched.clone();
+                    let had_queued = !self.copy_queue.is_empty();
                     self.sync_status = if stopped {
                         format!(
                             "Sync stopped — {} files, {}.{skipped}{mismatched}{rescan} Run sync to copy what is left.",
@@ -345,6 +383,9 @@ impl RsyncStatApp {
                     };
                     if report.copied > 0 {
                         self.rescan_open_folders();
+                    }
+                    if !stopped && had_queued {
+                        self.start_next_queued_copy();
                     }
                     break;
                 }

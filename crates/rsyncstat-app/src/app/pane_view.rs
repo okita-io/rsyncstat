@@ -81,6 +81,11 @@ impl RsyncStatApp {
                 edit.on_hover_text(path);
             }
         });
+        let copy_label = match pane {
+            ActivePane::Source => "Copy To Target",
+            ActivePane::Target => "Copy To Source",
+        };
+        let copy_enabled = self.selection_copy_enabled(pane);
         ui.horizontal(|ui| {
             let r = keyboard::mnemonic_button(
                 ui,
@@ -107,11 +112,6 @@ impl RsyncStatApp {
                     ui.ctx().request_repaint();
                 }
             }
-            let copy_label = match pane {
-                ActivePane::Source => "Copy To Target",
-                ActivePane::Target => "Copy To Source",
-            };
-            let copy_enabled = self.selection_copy_enabled(pane);
             if ui
                 .add_enabled(copy_enabled, egui::Button::new(copy_label))
                 .on_hover_text(
@@ -198,11 +198,15 @@ impl RsyncStatApp {
                 };
                 let mut delete = None;
                 let mut notice = None;
+                let mut request_selection_copy = false;
                 let mut actions = ui::TileActions {
                     root: &root,
                     delete: &mut delete,
                     notice: &mut notice,
                     select_parent_menu: pane == ActivePane::Source,
+                    selection_copy_label: copy_label,
+                    selection_copy_enabled: copy_enabled,
+                    request_selection_copy: &mut request_selection_copy,
                 };
                 ui::treemap_view(
                     ui,
@@ -215,6 +219,9 @@ impl RsyncStatApp {
                     show_excluded,
                     &mut actions,
                 );
+                if request_selection_copy {
+                    self.start_selection_copy(pane);
+                }
                 if let Some(message) = notice {
                     self.sync_status = message;
                 }
