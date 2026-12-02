@@ -107,6 +107,20 @@ impl RsyncStatApp {
                     ui.ctx().request_repaint();
                 }
             }
+            let copy_label = match pane {
+                ActivePane::Source => "Copy To Target",
+                ActivePane::Target => "Copy To Source",
+            };
+            let copy_enabled = self.selection_copy_enabled(pane);
+            if ui
+                .add_enabled(copy_enabled, egui::Button::new(copy_label))
+                .on_hover_text(
+                    "Copy the selected file or folder to the other pane (safe one-way copy).",
+                )
+                .clicked()
+            {
+                self.start_selection_copy(pane);
+            }
             if scanning {
                 let pass = self.pane(pane).pass;
                 ui.weak(format!("reading directories · pass {pass}"));
@@ -188,6 +202,7 @@ impl RsyncStatApp {
                     root: &root,
                     delete: &mut delete,
                     notice: &mut notice,
+                    select_parent_menu: pane == ActivePane::Source,
                 };
                 ui::treemap_view(
                     ui,

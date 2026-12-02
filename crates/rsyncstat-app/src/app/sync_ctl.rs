@@ -153,11 +153,6 @@ impl RsyncStatApp {
         if self.syncing || !self.folders_idle() {
             return;
         }
-        let (Some(root_a), Some(root_b)) = (self.source.root.clone(), self.target.root.clone())
-        else {
-            self.sync_status = "Choose both folders before syncing.".to_string();
-            return;
-        };
         if self.source.tree.is_none() || self.target.tree.is_none() {
             self.sync_status = "Scan both folders before syncing.".to_string();
             return;
@@ -169,6 +164,64 @@ impl RsyncStatApp {
             self.sync_status = "Nothing to copy with these settings.".to_string();
             return;
         }
+        self.begin_sync(plan, "Copying");
+    }
+
+    pub(super) fn start_selection_copy(&mut self, from: ActivePane) {
+        if self.syncing || !self.folders_idle() {
+            return;
+        }
+        let (Some(source_tree), Some(target_tree)) =
+            (self.source.tree.as_ref(), self.target.tree.as_ref())
+        else {
+            self.sync_status = "Scan both folders before copying.".to_string();
+            return;
+        };
+        let pane = self.pane(from);
+        let Some(path) = pane.selected_path.clone() else {
+            self.sync_status = "Select a file or folder to copy.".to_string();
+            return;
+        };
+        let Some(node) = pane.tree.as_ref().and_then(|tree| tree.find_by_path(&path)) else {
+            self.sync_status = "Selection is no longer in the scan.".to_string();
+            return;
+        };
+        let rel = ui::rel_within_root(&path).join("/");
+        let is_dir = node.is_dir;
+        let rules = rsyncstat_plan::rules_from_patterns(
+            &self.files_include,
+            self.include_options,
+            &self.files_exclude,
+            self.exclude_options,
+            self.use_preset_excludes,
+        );
+        let direction = match from {
+            ActivePane::Source => rsyncstat_plan::CopyDirection::AToB,
+            ActivePane::Target => rsyncstat_plan::CopyDirection::BToA,
+        };
+        let label = match from {
+            ActivePane::Source => "source → target",
+            ActivePane::Target => "target → source",
+        };
+        let plan =
+            rsyncstat_plan::plan_subset(source_tree, target_tree, &rules, &rel, is_dir, direction);
+        if plan.copy_count() == 0 {
+            if node.excluded {
+                self.sync_status = "Selection is excluded by the current filters.".to_string();
+            } else {
+                self.sync_status = format!("Nothing to copy {label} for this selection.");
+            }
+            return;
+        }
+        self.begin_sync(plan, &format!("Copying {label}"));
+    }
+
+    fn begin_sync(&mut self, plan: SyncPlan, verb: &str) {
+        let (Some(root_a), Some(root_b)) = (self.source.root.clone(), self.target.root.clone())
+        else {
+            self.sync_status = "Choose both folders before syncing.".to_string();
+            return;
+        };
         if let Some(cancel) = self.sync_cancel.take() {
             cancel.store(true, Ordering::Relaxed);
         }
@@ -182,7 +235,7 @@ impl RsyncStatApp {
         let (tx, rx) = unbounded();
         self.sync_rx = Some(rx);
         self.sync_status = format!(
-            "Copying {} files ({})…",
+            "{verb} {} files ({})…",
             plan.copy_count(),
             format_bytes(plan.copy_bytes())
         );
@@ -194,6 +247,20 @@ impl RsyncStatApp {
             rsyncstat_exec::mismatch_list_path(),
             tx,
         );
+    }
+
+    pub(super) fn selection_copy_enabled(&self, pane: ActivePane) -> bool {
+        if self.syncing || !self.folders_idle() {
+            return false;
+        }
+        if self.source.tree.is_none()
+            || self.target.tree.is_none()
+            || self.source.root.is_none()
+            || self.target.root.is_none()
+        {
+            return false;
+        }
+        self.pane(pane).selected_path.is_some()
     }
 
     pub(super) fn stop_sync(&mut self) {
