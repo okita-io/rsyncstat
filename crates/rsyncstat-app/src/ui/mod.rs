@@ -65,12 +65,16 @@ const MATCH_GREEN: Color32 = Color32::from_rgb(90, 220, 130);
 /// Share of cells filled by a hovered match. Flat across the box.
 const HOVER_DITHER: f32 = 0.25;
 
-/// Hover cells are the box color multiplied by this, so they are 30% brighter.
+/// Counterpart-pane hover cells are the box color multiplied by this (30% brighter).
 const HOVER_BRIGHT: f32 = 1.3;
+
+/// Pointer hover on this pane's tile (~20% brighter).
+const POINTER_HOVER_BRIGHT: f32 = 1.2;
 
 const NO_GLOW: DitherGlows = DitherGlows {
     outline: None,
     hover: None,
+    hover_bright: HOVER_BRIGHT,
 };
 
 fn color_from_rgb(rgb: [u8; 3]) -> Color32 {
@@ -387,6 +391,7 @@ mod tests {
             &DitherGlows {
                 outline: Some(Color32::from_rgb(90, 220, 130)),
                 hover: Some(Color32::from_rgb(20, 40, 60)),
+                hover_bright: HOVER_BRIGHT,
             },
         )
         .unwrap();
@@ -415,6 +420,7 @@ mod tests {
             &DitherGlows {
                 outline: None,
                 hover: Some(fill),
+                hover_bright: HOVER_BRIGHT,
             },
         )
         .unwrap();
@@ -431,6 +437,7 @@ mod tests {
             &DitherGlows {
                 outline: None,
                 hover: Some(fill),
+                hover_bright: HOVER_BRIGHT,
             },
         )
         .unwrap();

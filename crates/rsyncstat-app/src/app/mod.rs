@@ -4,6 +4,7 @@
 //! `scan_ctl` (folders and scans), `sync_ctl` (compare, plan, sync),
 //! `input` (keyboard), `frame` (window layout) and `pane_view` (one pane).
 
+mod copy_queue;
 mod frame;
 mod input;
 mod pane;
@@ -116,6 +117,8 @@ struct RsyncStatApp {
     kbd: keyboard::KeyboardState,
     /// Omarchy `colors.toml`, re-read while the window is open.
     theme: crate::omarchy_theme::ThemeSource,
+    /// Selection-copy jobs waiting while another copy runs.
+    copy_queue: copy_queue::CopyQueue,
 }
 
 #[derive(Clone)]
@@ -168,6 +171,7 @@ impl RsyncStatApp {
             confirm_delete: None,
             kbd: keyboard::KeyboardState::default(),
             theme,
+            copy_queue: copy_queue::CopyQueue::default(),
         }
     }
 }
