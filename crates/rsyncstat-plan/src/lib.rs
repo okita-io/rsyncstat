@@ -187,25 +187,144 @@ pub fn directory_diff(a: &TreeNode, b: &TreeNode) -> DirectoryDiff {
     }
 }
 
+/// Which side of the pair supplies bytes for a one-way subset copy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CopyDirection {
+    AToB,
+    BToA,
+}
+
 /// Files to copy from source onto target. A file only on the target stays put.
 pub fn plan_sync(source: &TreeNode, target: &TreeNode, rules: &SyncRules) -> SyncPlan {
-    let (files_a, excluded_a) = collect_files(source, rules);
-    let (files_b, excluded_b) = collect_files(target, rules);
-    let mut plan = SyncPlan {
-        excluded: excluded_a + excluded_b,
-        ..SyncPlan::default()
+    let (a_to_b, same, excluded) = plan_one_way(source, target, rules);
+    SyncPlan {
+        a_to_b,
+        b_to_a: Vec::new(),
+        same,
+        excluded,
+    }
+}
+
+/// Copy plan for one selected file or directory subtree.
+///
+/// `rel` is relative to the scan root (no leading root folder name). When
+/// `is_dir` is true, every in-scope file under that directory is considered;
+/// otherwise only that file.
+pub fn plan_subset(
+    source: &TreeNode,
+    target: &TreeNode,
+    rules: &SyncRules,
+    rel: &str,
+    is_dir: bool,
+    direction: CopyDirection,
+) -> SyncPlan {
+    let (from, to) = match direction {
+        CopyDirection::AToB => (source, target),
+        CopyDirection::BToA => (target, source),
     };
-    for (rel, size_a) in &files_a {
-        match files_b.get(rel) {
-            Some(size_b) if size_b == size_a => plan.same += 1,
-            Some(_) | None => plan.a_to_b.push(CopyOp {
+    let (ops, same, excluded) = plan_one_way_subset(from, to, rules, rel, is_dir);
+    match direction {
+        CopyDirection::AToB => SyncPlan {
+            a_to_b: ops,
+            b_to_a: Vec::new(),
+            same,
+            excluded,
+        },
+        CopyDirection::BToA => SyncPlan {
+            a_to_b: Vec::new(),
+            b_to_a: ops,
+            same,
+            excluded,
+        },
+    }
+}
+
+fn plan_one_way(from: &TreeNode, to: &TreeNode, rules: &SyncRules) -> (Vec<CopyOp>, u64, u64) {
+    let (files_from, excluded_from) = collect_files(from, rules);
+    let (files_to, excluded_to) = collect_files(to, rules);
+    ops_from_index(&files_from, &files_to, excluded_from + excluded_to)
+}
+
+fn plan_one_way_subset(
+    from: &TreeNode,
+    to: &TreeNode,
+    rules: &SyncRules,
+    rel: &str,
+    is_dir: bool,
+) -> (Vec<CopyOp>, u64, u64) {
+    let (files_from, excluded_from) = collect_files_subset(from, rel, is_dir, rules);
+    let (files_to, excluded_to) = collect_files(to, rules);
+    ops_from_index(&files_from, &files_to, excluded_from + excluded_to)
+}
+
+fn ops_from_index(
+    files_from: &HashMap<String, u64>,
+    files_to: &HashMap<String, u64>,
+    excluded: u64,
+) -> (Vec<CopyOp>, u64, u64) {
+    let mut same = 0u64;
+    let mut ops = Vec::new();
+    for (rel, size) in files_from {
+        match files_to.get(rel) {
+            Some(other) if other == size => same += 1,
+            Some(_) | None => ops.push(CopyOp {
                 rel: rel.clone(),
-                bytes: *size_a,
+                bytes: *size,
             }),
         }
     }
-    plan.a_to_b.sort_by(|left, right| left.rel.cmp(&right.rel));
-    plan
+    ops.sort_by(|left, right| left.rel.cmp(&right.rel));
+    (ops, same, excluded)
+}
+
+fn collect_files_subset(
+    root: &TreeNode,
+    rel: &str,
+    is_dir: bool,
+    rules: &SyncRules,
+) -> (HashMap<String, u64>, u64) {
+    let mut files = HashMap::new();
+    let mut excluded = 0u64;
+    if is_dir {
+        if rel.is_empty() {
+            walk(root, "", rules, &mut files, &mut excluded);
+            return (files, excluded);
+        }
+        let path: Vec<String> = std::iter::once(root.name.clone())
+            .chain(
+                rel.split('/')
+                    .filter(|part| !part.is_empty())
+                    .map(str::to_string),
+            )
+            .collect();
+        let Some(node) = root.find_by_path(&path) else {
+            return (files, excluded);
+        };
+        if !node.is_dir {
+            return (files, excluded);
+        }
+        walk(node, rel, rules, &mut files, &mut excluded);
+        return (files, excluded);
+    }
+    let path: Vec<String> = std::iter::once(root.name.clone())
+        .chain(
+            rel.split('/')
+                .filter(|part| !part.is_empty())
+                .map(str::to_string),
+        )
+        .collect();
+    let Some(node) = root.find_by_path(&path) else {
+        return (files, excluded);
+    };
+    if node.is_dir {
+        return (files, excluded);
+    }
+    if node.excluded || rules.excludes(rel, false) {
+        excluded += 1;
+    } else {
+        files.insert(rel.to_string(), node.size);
+    }
+    (files, excluded)
 }
 
 fn collect_files(root: &TreeNode, rules: &SyncRules) -> (HashMap<String, u64>, u64) {
@@ -295,6 +414,52 @@ mod tests {
         let mut copied: Vec<_> = plan.a_to_b.iter().map(|op| op.rel.as_str()).collect();
         copied.sort();
         assert_eq!(copied, vec!["diff.txt", "only_a.txt"]);
+    }
+
+    #[test]
+    fn subset_copies_one_file_a_to_b() {
+        let (a, b) = sample_trees();
+        let rules = rules_from_patterns(
+            "",
+            PatternOptions::default(),
+            "",
+            PatternOptions::default(),
+            false,
+        );
+        let plan = plan_subset(&a, &b, &rules, "only_a.txt", false, CopyDirection::AToB);
+        assert_eq!(
+            plan.a_to_b
+                .iter()
+                .map(|op| op.rel.as_str())
+                .collect::<Vec<_>>(),
+            vec!["only_a.txt"]
+        );
+        assert!(plan.b_to_a.is_empty());
+    }
+
+    #[test]
+    fn subset_copies_directory_b_to_a() {
+        let mut a = TreeNode::new_dir("A");
+        a.insert_scanned(Path::new("pkg/a.txt"), 1, false, false, None);
+        let mut b = TreeNode::new_dir("B");
+        b.insert_scanned(Path::new("pkg/a.txt"), 1, false, false, None);
+        b.insert_scanned(Path::new("pkg/only_b.txt"), 2, false, false, None);
+        let rules = rules_from_patterns(
+            "",
+            PatternOptions::default(),
+            "",
+            PatternOptions::default(),
+            false,
+        );
+        let plan = plan_subset(&a, &b, &rules, "pkg", true, CopyDirection::BToA);
+        assert_eq!(
+            plan.b_to_a
+                .iter()
+                .map(|op| op.rel.as_str())
+                .collect::<Vec<_>>(),
+            vec!["pkg/only_b.txt"]
+        );
+        assert!(plan.a_to_b.is_empty());
     }
 
     #[test]

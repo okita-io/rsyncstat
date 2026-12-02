@@ -7,6 +7,8 @@ pub struct TileActions<'a> {
     /// Path and whether it is a directory, set when Delete is chosen.
     pub delete: &'a mut Option<(PathBuf, bool)>,
     pub notice: &'a mut Option<String>,
+    /// Show "Select parent directory" in the tile context menu (source pane).
+    pub select_parent_menu: bool,
 }
 
 pub fn treemap_view(
@@ -368,6 +370,15 @@ pub(super) fn track_pointer(
         }
         if ui.button("Copy File Path").clicked() {
             ui.ctx().copy_text(disk.display().to_string());
+            ui.close();
+        }
+        if actions.select_parent_menu
+            && path.len() > 1
+            && ui.button("Select parent directory").clicked()
+        {
+            let mut parent = path.to_vec();
+            parent.pop();
+            *selected = Some(parent);
             ui.close();
         }
         ui.separator();

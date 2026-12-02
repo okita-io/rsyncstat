@@ -4,6 +4,9 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+### Added
+- Source pane treemap: **Select parent directory** in the right-click menu; **Copy To Target** in the pane header copies the selected file or folder to the target. Target pane: **Copy To Source** for the reverse direction. Copies use the same safe one-way rules as full sync (no delete, no overwrite of differing files).
+
 ### Fixed
 - The left column keeps its width while a scan lists long file names. Directory tree rows and the live scan list ellipsize inside the column, and the full line stays on hover
 
