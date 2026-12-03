@@ -4,6 +4,8 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-02
+
 ### Added
 - Transfer progress under the title bar while a copy is running: a thin bar for the current file, a second thin bar for the whole queue (the running plan plus anything still waiting), and one line with speed, time remaining and percent for the file and the queue. The strip hides when nothing is copying
 - Source pane treemap: **Select parent directory** in the right-click menu; **Copy To Target** in the pane header and context menu copies the selected file or folder to the target. Target pane: **Copy To Source** for the reverse direction. Copies use the same safe one-way rules as full sync (no delete, no overwrite of differing files). Selection copies can be queued while another copy runs; stop clears the queue

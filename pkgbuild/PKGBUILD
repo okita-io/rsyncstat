@@ -1,7 +1,7 @@
 # Local convenience package: builds from the parent git checkout.
 # For the public AUR package (release tarball + checksums), see docs/packaging.md.
 pkgname=rsyncstat
-pkgver=0.1.0
+pkgver=0.1.1
 pkgrel=1
 pkgdesc='Disk-usage treemap and safe folder sync'
 url='https://github.com/okita-io/rsyncstat'

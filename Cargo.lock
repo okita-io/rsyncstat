@@ -2981,7 +2981,7 @@ dependencies = [
 
 [[package]]
 name = "rsyncstat-app"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "crossbeam-channel",
  "eframe",
@@ -3001,7 +3001,7 @@ dependencies = [
 
 [[package]]
 name = "rsyncstat-exec"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "blake3",
  "crossbeam-channel",
@@ -3013,7 +3013,7 @@ dependencies = [
 
 [[package]]
 name = "rsyncstat-filter"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ignore",
  "regex",
@@ -3023,7 +3023,7 @@ dependencies = [
 
 [[package]]
 name = "rsyncstat-model"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "md-5",
  "serde",
@@ -3031,7 +3031,7 @@ dependencies = [
 
 [[package]]
 name = "rsyncstat-plan"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "rsyncstat-filter",
  "rsyncstat-model",
@@ -3039,7 +3039,7 @@ dependencies = [
 
 [[package]]
 name = "rsyncstat-scan"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "crossbeam-channel",
  "ignore",
@@ -3050,7 +3050,7 @@ dependencies = [
 
 [[package]]
 name = "rsyncstat-treemap"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "rustc-hash"
