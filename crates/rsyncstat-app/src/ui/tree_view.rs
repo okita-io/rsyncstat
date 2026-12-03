@@ -30,12 +30,31 @@ pub fn tree_view_with_path(
     spacing.item_spacing.y = 0.0;
     let mut state: TreeViewState<Vec<String>> =
         TreeViewState::load(ui, tree_id).unwrap_or_default();
+    // A selection the tree did not make itself (a click on the map, or the
+    // keyboard) may sit inside a closed folder. Open the folders above it and
+    // bring its row into view.
+    let mut reveal = false;
     match selected {
         Some(path) if state.selected().first() != Some(path) => {
             state.set_one_selected(path.clone());
+            for depth in 1..path.len() {
+                state.set_openness(path[..depth].to_vec(), true);
+            }
+            reveal = true;
         }
         None if !state.selected().is_empty() => state.set_selected(Vec::new()),
         _ => {}
+    }
+    if let Some(path) = selected.as_deref().filter(|_| reveal) {
+        let tree_top = ui.cursor().min;
+        let index = visible_row_index(node, path, &|id| state.is_open(id));
+        if let Some(index) = index {
+            let row = Rect::from_min_size(
+                Pos2::new(tree_top.x, tree_top.y + row_h * index as f32),
+                Vec2::new(ui.available_width().min(240.0), row_h),
+            );
+            ui.scroll_to_rect(row, None);
+        }
     }
 
     // The tree remembers the widest row and allocates that on its parent.
@@ -57,6 +76,7 @@ pub fn tree_view_with_path(
     } else {
         0.0
     };
+    let selected_path = selected.clone();
     let (_response, actions) = TreeView::new(tree_id)
         .allow_drag_and_drop(false)
         .allow_multi_selection(false)
@@ -72,6 +92,7 @@ pub fn tree_view_with_path(
                 hover,
                 partner_highlight_rel,
                 other_files,
+                selected: selected_path.as_deref(),
             };
             add_tree_node(builder, node, path, &mut rows, true);
         });
@@ -88,6 +109,8 @@ pub(super) struct TreeRows<'a> {
     pub(super) hover: &'a mut Option<Vec<String>>,
     pub(super) partner_highlight_rel: Option<&'a [String]>,
     pub(super) other_files: Option<&'a HashMap<String, u64>>,
+    /// Path of the selected row, kept lit even while the tree has no keyboard focus.
+    pub(super) selected: Option<&'a [String]>,
 }
 
 pub(super) struct TreeRowLabel {
@@ -95,6 +118,7 @@ pub(super) struct TreeRowLabel {
     pub(super) mark: Option<Color32>,
     pub(super) excluded: bool,
     pub(super) partner: bool,
+    pub(super) selected: bool,
 }
 
 pub(super) fn add_tree_node(
@@ -120,6 +144,7 @@ pub(super) fn add_tree_node(
         partner: rows
             .partner_highlight_rel
             .is_some_and(|partner| partner == rel_within_root(path).as_slice()),
+        selected: rows.selected == Some(path),
     };
     let branch = node.is_dir && !node.children.is_empty();
     let opened = builder.node(tree_node(id, label, rows.hover, branch, open_by_default));
@@ -164,9 +189,26 @@ pub(super) fn paint_tree_row(
         text = text.color(color);
     } else if label.excluded {
         text = text.strikethrough().color(ui.visuals().weak_text_color());
+    } else if label.selected {
+        text = text.color(ui.visuals().selection.stroke.color);
     }
+    // The tree only paints its own highlight at full strength while it has
+    // keyboard focus. A pick made on the map leaves it unfocused, so the
+    // selected row paints its own, behind the text.
+    let background = label.selected.then(|| ui.painter().add(egui::Shape::Noop));
     // Ellipsize inside the row. Hover still shows the full line when it is cut.
     let response = ui.add(egui::Label::new(text).selectable(false).truncate());
+    if let Some(index) = background {
+        // From the left edge of the visible tree, so the indent is covered too.
+        let row = Rect::from_min_max(
+            Pos2::new(ui.clip_rect().left(), ui.max_rect().top()),
+            Pos2::new(ui.max_rect().right(), ui.max_rect().bottom()),
+        );
+        ui.painter().set(
+            index,
+            egui::Shape::rect_filled(row, 2.0, ui.visuals().selection.bg_fill),
+        );
+    }
     if response.hovered() || pointer_on_row(ui, response.rect) {
         *hover = Some(path.to_vec());
     }
@@ -178,6 +220,72 @@ pub(super) fn paint_tree_row(
             StrokeKind::Outside,
         );
     }
+}
+
+/// Position of `target` among the rows the tree draws, counting from the root
+/// row as 0. `None` when a closed folder hides it or it is not in the tree.
+///
+/// Mirrors [`add_tree_node`]: the root starts open and every other folder
+/// starts closed until the tree state says otherwise.
+pub(super) fn visible_row_index(
+    root: &TreeNode,
+    target: &[String],
+    is_open: &dyn Fn(&Vec<String>) -> Option<bool>,
+) -> Option<usize> {
+    fn walk(
+        node: &TreeNode,
+        path: &mut Vec<String>,
+        target: &[String],
+        is_open: &dyn Fn(&Vec<String>) -> Option<bool>,
+        is_root: bool,
+        row: &mut usize,
+    ) -> Option<usize> {
+        let here = *row;
+        *row += 1;
+        if path.as_slice() == target {
+            return Some(here);
+        }
+        let branch = node.is_dir && !node.children.is_empty();
+        if !branch || !target.starts_with(path) {
+            // Rows under a folder that is not an ancestor still take up space.
+            if branch && is_open(path).unwrap_or(is_root) {
+                *row += visible_rows_below(node, path, is_open);
+            }
+            return None;
+        }
+        if !is_open(path).unwrap_or(is_root) {
+            return None;
+        }
+        for child in &node.children {
+            path.push(child.name.clone());
+            let found = walk(child, path, target, is_open, false, row);
+            path.pop();
+            if found.is_some() {
+                return found;
+            }
+        }
+        None
+    }
+    let mut path = vec![root.name.clone()];
+    walk(root, &mut path, target, is_open, true, &mut 0)
+}
+
+/// Rows drawn below an open folder, not counting the folder's own row.
+fn visible_rows_below(
+    node: &TreeNode,
+    path: &mut Vec<String>,
+    is_open: &dyn Fn(&Vec<String>) -> Option<bool>,
+) -> usize {
+    let mut rows = 0;
+    for child in &node.children {
+        path.push(child.name.clone());
+        rows += 1;
+        if child.is_dir && !child.children.is_empty() && is_open(path).unwrap_or(false) {
+            rows += visible_rows_below(child, path, is_open);
+        }
+        path.pop();
+    }
+    rows
 }
 
 pub(super) fn pointer_on_row(ui: &egui::Ui, label: Rect) -> bool {

@@ -52,6 +52,7 @@ Disk visualizers show where the space goes but never move a byte. Two-way sync t
 - Safe writes: temp file then rename, retries on transient errors, refuses unsafe paths and symlinked target folders
 - Free-space tiles show how much room is left on each volume
 - Reveal in file manager, and move to Trash after confirmation
+- Selecting a file in the directory tree or on the map highlights it in both: the tile gets a ring, and the tree opens its folders and scrolls to the row
 
 **Include and exclude patterns**
 - Separate "files to include" and "files to exclude" fields with match-case, whole-word and regex toggles

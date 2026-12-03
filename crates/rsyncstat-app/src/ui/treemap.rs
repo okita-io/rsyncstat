@@ -220,7 +220,10 @@ pub(super) fn paint_node(
     let this_rel = rel_within_root(path);
     let rel = this_rel.join("/");
     let partner_here = partner_highlight_rel == Some(this_rel.as_slice());
-    let pointer_here = path_hovered(hover, path);
+    let selected_here = selected.as_deref() == Some(path.as_slice());
+    // The selected tile stays lit like a hovered one, so a pick made in the
+    // directory tree is easy to find on the map.
+    let pointer_here = path_hovered(hover, path) || selected_here;
     let tile_glow = |base: Color32, outline: Option<Color32>| {
         tile_hover_glows(base, partner_here, pointer_here, outline)
     };
@@ -318,6 +321,34 @@ pub(super) fn paint_node(
             mark,
             other_files.is_some(),
             actions,
+        );
+    }
+    // Last, so the ring sits above a folder's children.
+    if selected_here {
+        paint_selection_ring(painter, if nest { rect } else { tile });
+    }
+}
+
+/// White ring colour for the selected tile. It reads on every tile colour.
+pub(super) const SELECTION_RING: Color32 = Color32::WHITE;
+/// Width of the white ring, drawn inside the tile.
+pub(super) const SELECTION_RING_WIDTH: f32 = 2.0;
+
+/// White outer ring and a thin dark inner ring around the selected tile.
+pub(super) fn paint_selection_ring(painter: &egui::Painter, rect: Rect) {
+    painter.rect_stroke(
+        rect,
+        0.0,
+        Stroke::new(SELECTION_RING_WIDTH, SELECTION_RING),
+        StrokeKind::Inside,
+    );
+    let inner = rect.shrink(SELECTION_RING_WIDTH);
+    if inner.width() > 4.0 && inner.height() > 4.0 {
+        painter.rect_stroke(
+            inner,
+            0.0,
+            Stroke::new(1.0, Color32::from_black_alpha(170)),
+            StrokeKind::Inside,
         );
     }
 }

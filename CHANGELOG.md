@@ -4,6 +4,10 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+### Added
+- The selected file or folder is ringed (white, with a dark inner line) and lit on the treemap, so a pick made in the directory tree shows on the map
+- The directory tree opens the folders above a selection made elsewhere (map click, keyboard) and scrolls its row into view. The selected row is filled even when the tree has no keyboard focus
+
 ## [0.1.1] - 2026-12-02
 
 ### Added

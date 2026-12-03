@@ -24,6 +24,9 @@ mod patterns;
 mod tree_view;
 mod treemap;
 
+#[cfg(test)]
+mod selection_tests;
+
 pub use diff::*;
 pub use dither::*;
 pub use legend::*;
