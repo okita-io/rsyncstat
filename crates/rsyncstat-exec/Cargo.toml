@@ -13,6 +13,9 @@ rsyncstat-scan = { path = "../rsyncstat-scan" }
 blake3.workspace = true
 crossbeam-channel.workspace = true
 
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 rsyncstat-filter = { path = "../rsyncstat-filter" }
 rsyncstat-model = { path = "../rsyncstat-model" }

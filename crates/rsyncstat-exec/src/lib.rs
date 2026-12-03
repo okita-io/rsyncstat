@@ -4,6 +4,8 @@
 //! exists, the contents are hashed: a match is skipped, and a different hash
 //! is recorded and left in place. Nothing is overwritten or deleted.
 
+mod copy;
+
 use rsyncstat_plan::SyncPlan;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
@@ -404,7 +406,7 @@ fn copy_with_retry(
         if attempt > 1 {
             on_bytes(0);
         }
-        match place_file(from_root, to_root, rel, on_bytes) {
+        match place_file(from_root, to_root, rel, on_bytes, cancel) {
             Ok(Placed::Copied { bytes, .. }) => {
                 if attempt > 1 {
                     log(format!(
@@ -427,6 +429,15 @@ fn copy_with_retry(
                     "mismatch {direction} {rel}: hash differs, not overwritten"
                 ));
                 return Ok(Placed::Mismatch);
+            }
+            // A stop is not a failed attempt: nothing to log, nothing to retry.
+            Err(err) if copy::is_stop(&err) => {
+                return Err(CopyFailure {
+                    rel: rel.to_string(),
+                    direction,
+                    attempts: attempt,
+                    message: "stopped".to_string(),
+                });
             }
             Err(err) => {
                 log(format!(
@@ -486,6 +497,7 @@ fn place_file(
     to_root: &Path,
     rel: &str,
     on_bytes: &mut dyn FnMut(u64),
+    cancel: &AtomicBool,
 ) -> io::Result<Placed> {
     let rel_path = safe_rel(rel).ok_or_else(|| {
         io::Error::new(io::ErrorKind::InvalidInput, "refusing unsafe relative path")
@@ -509,7 +521,16 @@ fn place_file(
     // A leftover temp from an earlier attempt makes macOS clonefile return
     // "file exists" instead of replacing it.
     let _ = fs::remove_file(&tmp);
-    let bytes = match stream_copy(&from, &tmp, on_bytes) {
+    // An APFS clone is instant and keeps every attribute. Anything else is
+    // streamed, so progress shows and Stop can end a large file early.
+    let copied = if copy::try_clone(&from, &tmp) {
+        fs::metadata(&tmp)
+            .map(|meta| meta.len())
+            .inspect(|len| on_bytes(*len))
+    } else {
+        stream_copy(&from, &tmp, on_bytes, cancel)
+    };
+    let bytes = match copied {
         Ok(bytes) => bytes,
         Err(err) => {
             let _ = fs::remove_file(&tmp);
@@ -617,13 +638,24 @@ fn write_mismatch_list(path: &Path, items: &[Mismatch]) -> io::Result<()> {
     fs::write(path, body)
 }
 
-/// Copy `from` onto `tmp`, reporting the running byte count. The caller removes `tmp` on error.
-fn stream_copy(from: &Path, tmp: &Path, on_bytes: &mut dyn FnMut(u64)) -> io::Result<u64> {
+/// Copy `from` onto `tmp`, reporting the running byte count. Returns the
+/// [`copy::stop_error`] between buffers once `cancel` is set. The caller
+/// removes `tmp` on error. Keeps the modified time and permissions, and on
+/// macOS the extended attributes, as a plain file copy does.
+fn stream_copy(
+    from: &Path,
+    tmp: &Path,
+    on_bytes: &mut dyn FnMut(u64),
+    cancel: &AtomicBool,
+) -> io::Result<u64> {
     let mut reader = File::open(from)?;
     let mut writer = File::create(tmp)?;
     let mut buf = vec![0u8; COPY_BUFFER];
     let mut copied = 0u64;
     loop {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(copy::stop_error());
+        }
         let n = match reader.read(&mut buf) {
             Ok(0) => break,
             Ok(n) => n,
@@ -634,10 +666,17 @@ fn stream_copy(from: &Path, tmp: &Path, on_bytes: &mut dyn FnMut(u64)) -> io::Re
         copied += u64::try_from(n).unwrap_or(u64::MAX);
         on_bytes(copied);
     }
+    let source = fs::metadata(from).ok();
+    // Set the time through the open handle: a read-only source would make a
+    // reopen for writing fail once the permissions are copied.
+    if let Some(modified) = source.as_ref().and_then(|meta| meta.modified().ok()) {
+        let _ = writer.set_modified(modified);
+    }
     // Drop the handle before the caller renames. Windows refuses a rename while it is open.
     drop(writer);
-    if let Ok(perms) = fs::metadata(from).map(|meta| meta.permissions()) {
-        let _ = fs::set_permissions(tmp, perms);
+    copy::copy_extended_metadata(from, tmp);
+    if let Some(meta) = source {
+        let _ = fs::set_permissions(tmp, meta.permissions());
     }
     Ok(copied)
 }
@@ -921,7 +960,8 @@ mod tests {
         }
         fs::write(&src, &body).unwrap();
         let mut marks = Vec::new();
-        let copied = stream_copy(&src, &dst, &mut |n| marks.push(n)).unwrap();
+        let copied =
+            stream_copy(&src, &dst, &mut |n| marks.push(n), &AtomicBool::new(false)).unwrap();
         assert_eq!(copied, body.len() as u64);
         assert!(
             marks.len() >= 2,

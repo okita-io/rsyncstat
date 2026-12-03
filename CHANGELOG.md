@@ -4,6 +4,10 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+### Fixed
+- Copies keep the source file's modified time and permissions. On macOS they also keep Finder tags, ACLs and other extended attributes, and a same-volume APFS copy is an instant clone again. The byte-progress copy added in 0.1.1 had dropped all of these
+- Stop now ends a large file between buffers instead of after the whole file. The partly written temp file is removed, and a stop is not reported as a failed copy
+
 ### Added
 - The selected file or folder is ringed (white, with a dark inner line) and lit on the treemap, so a pick made in the directory tree shows on the map
 - The directory tree opens the folders above a selection made elsewhere (map click, keyboard) and scrolls its row into view. The selected row is filled even when the tree has no keyboard focus
