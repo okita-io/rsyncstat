@@ -11,6 +11,7 @@ mod pane;
 mod pane_view;
 mod scan_ctl;
 mod sync_ctl;
+mod transfer;
 
 use crate::platform::run_after_event;
 use crate::{files, keyboard, presets, ui, volume};
@@ -119,6 +120,8 @@ struct RsyncStatApp {
     theme: crate::omarchy_theme::ThemeSource,
     /// Selection-copy jobs waiting while another copy runs.
     copy_queue: copy_queue::CopyQueue,
+    /// Current-file and queue progress while a copy is running.
+    transfer: transfer::TransferTrack,
 }
 
 #[derive(Clone)]
@@ -172,6 +175,7 @@ impl RsyncStatApp {
             kbd: keyboard::KeyboardState::default(),
             theme,
             copy_queue: copy_queue::CopyQueue::default(),
+            transfer: transfer::TransferTrack::default(),
         }
     }
 }

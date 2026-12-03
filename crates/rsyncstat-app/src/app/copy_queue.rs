@@ -35,6 +35,11 @@ impl CopyQueue {
     pub(crate) fn clear(&mut self) {
         self.pending.clear();
     }
+
+    /// Planned bytes still waiting behind the copy that is running.
+    pub(crate) fn pending_bytes(&self) -> u64 {
+        self.pending.iter().map(|job| job.plan.copy_bytes()).sum()
+    }
 }
 
 #[cfg(test)]
@@ -66,5 +71,34 @@ mod tests {
         queue.clear();
         assert!(queue.is_empty());
         assert!(queue.pop().is_none());
+        assert_eq!(queue.pending_bytes(), 0);
+    }
+
+    #[test]
+    fn pending_bytes_sums_waiting_plans() {
+        use rsyncstat_plan::CopyOp;
+
+        let mut queue = CopyQueue::default();
+        queue.push(QueuedCopy {
+            plan: SyncPlan {
+                a_to_b: vec![CopyOp {
+                    rel: "a.bin".into(),
+                    bytes: 10,
+                }],
+                ..SyncPlan::default()
+            },
+            verb: "a".into(),
+        });
+        queue.push(QueuedCopy {
+            plan: SyncPlan {
+                b_to_a: vec![CopyOp {
+                    rel: "b.bin".into(),
+                    bytes: 5,
+                }],
+                ..SyncPlan::default()
+            },
+            verb: "b".into(),
+        });
+        assert_eq!(queue.pending_bytes(), 15);
     }
 }

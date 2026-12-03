@@ -47,7 +47,7 @@ Disk visualizers show where the space goes but never move a byte. Two-way sync t
 **Two panes, compare and sync**
 - Source and target panes side by side, each with its own folder picker, rescan and "show excluded" toggle
 - Compare summary: files that are the same, different in size, or only on one side, plus total space and the size gap
-- One-way copy from source to target with a plan preview, progress, and stop
+- One-way copy from source to target with a plan preview, progress, and stop. While bytes move, thin bars under the title bar show the current file and the whole queue, with speed, time remaining and percent
 - Never overwrites: an existing file is hashed, skipped if identical, and listed (not replaced) if different
 - Safe writes: temp file then rename, retries on transient errors, refuses unsafe paths and symlinked target folders
 - Free-space tiles show how much room is left on each volume

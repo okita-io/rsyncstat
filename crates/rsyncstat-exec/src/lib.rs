@@ -6,16 +6,20 @@
 
 use rsyncstat_plan::SyncPlan;
 use std::fs::{self, File};
-use std::io;
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const COPY_ATTEMPTS: u32 = 3;
 /// Appended to the destination file name while bytes are copied, then removed on rename.
 pub const COPY_TEMP_SUFFIX: &str = ".rsyncstat-tmp";
+/// How often a running copy reports byte progress. The start and end of a file always report.
+const PROGRESS_EVERY: Duration = Duration::from_millis(50);
+/// Read size for a streamed copy. Each full buffer can emit progress.
+const COPY_BUFFER: usize = 256 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CopyFailure {
@@ -53,16 +57,83 @@ enum Placed {
     Mismatch,
 }
 
+/// Byte progress for the file currently being placed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TransferProgress {
+    /// 1-based index of this file in the plan.
+    pub file_index: u64,
+    /// Files in this plan.
+    pub file_count: u64,
+    pub rel: String,
+    /// Bytes written for this file on the current attempt.
+    pub file_done: u64,
+    /// Source length, or the planned size when the source cannot be measured.
+    pub file_total: u64,
+    /// Copied, skipped, or left in place because the hash differed.
+    pub file_settled: bool,
+    /// Successful copy bytes in this plan, plus [`Self::file_done`] while a copy is in flight.
+    pub bytes_written: u64,
+    /// Planned bytes of finished files, plus this file's share of its planned size.
+    pub plan_done: u64,
+    /// Planned bytes in this plan.
+    pub plan_total: u64,
+}
+
+impl TransferProgress {
+    fn at(&self, file_done: u64, file_settled: bool, bytes_written: u64, plan_done: u64) -> Self {
+        Self {
+            file_done,
+            file_settled,
+            bytes_written,
+            plan_done,
+            ..self.clone()
+        }
+    }
+}
+
 #[derive(Debug)]
 pub enum SyncEvent {
-    Progress {
-        done: u64,
-        total: u64,
-        rel: String,
-    },
+    Progress(TransferProgress),
     /// One recovery-log line: a failed attempt, a retry, or a recovered copy.
     Log(String),
     Finished(SyncReport),
+}
+
+struct RetryCopy {
+    failure: CopyFailure,
+    file_index: u64,
+    planned: u64,
+}
+
+struct ProgressOut<'a, F> {
+    callback: &'a mut F,
+    last: Instant,
+}
+
+impl<F: FnMut(&TransferProgress)> ProgressOut<'_, F> {
+    fn emit(&mut self, snap: &TransferProgress, force: bool) {
+        let now = Instant::now();
+        if force || now.saturating_duration_since(self.last) >= PROGRESS_EVERY {
+            self.last = now;
+            (self.callback)(snap);
+        }
+    }
+}
+
+struct FileJob<'a> {
+    file_index: u64,
+    file_count: u64,
+    plan_total: u64,
+    op: &'a rsyncstat_plan::CopyOp,
+    from_root: &'a Path,
+    to_root: &'a Path,
+    direction: &'static str,
+}
+
+struct RunState<'a> {
+    report: &'a mut SyncReport,
+    bytes_written: &'a mut u64,
+    plan_accounted: &'a mut u64,
 }
 
 pub fn execute(
@@ -70,45 +141,61 @@ pub fn execute(
     root_b: &Path,
     plan: &SyncPlan,
     cancel: &AtomicBool,
-    mut progress: impl FnMut(u64, u64, &str),
+    mut progress: impl FnMut(&TransferProgress),
     mut log: impl FnMut(String),
 ) -> SyncReport {
-    let total = plan.copy_count() as u64;
+    let file_count = plan.copy_count() as u64;
+    let plan_total = plan.copy_bytes();
     let mut report = SyncReport::default();
-    let mut done = 0u64;
-    let mut failed = Vec::new();
-    for (op, from_root, to_root, direction) in plan
+    let mut failed: Vec<RetryCopy> = Vec::new();
+    let mut bytes_written = 0u64;
+    let mut plan_accounted = 0u64;
+    let mut out = ProgressOut {
+        callback: &mut progress,
+        last: Instant::now(),
+    };
+    for (index, (op, from_root, to_root, direction)) in plan
         .a_to_b
         .iter()
         .map(|op| (op, root_a, root_b, "A→B"))
         .chain(plan.b_to_a.iter().map(|op| (op, root_b, root_a, "B→A")))
+        .enumerate()
     {
         if cancel.load(Ordering::Relaxed) {
             report.stopped = true;
             break;
         }
-        done += 1;
-        progress(done, total, &op.rel);
-        match copy_with_retry(from_root, to_root, &op.rel, direction, cancel, &mut log) {
-            Ok(Placed::Copied { bytes, recovered }) => {
-                report.copied += 1;
-                report.bytes += bytes;
-                if recovered {
-                    report.recovered += 1;
-                }
-            }
-            Ok(Placed::Skipped) => report.skipped += 1,
-            Ok(Placed::Mismatch) => report.mismatched.push(Mismatch {
-                rel: op.rel.clone(),
-                direction,
-            }),
+        let file_index = u64::try_from(index).map_or(u64::MAX, |index| index.saturating_add(1));
+        let job = FileJob {
+            file_index,
+            file_count,
+            plan_total,
+            op,
+            from_root,
+            to_root,
+            direction,
+        };
+        let outcome = {
+            let mut state = RunState {
+                report: &mut report,
+                bytes_written: &mut bytes_written,
+                plan_accounted: &mut plan_accounted,
+            };
+            run_file(&mut out, &mut state, &job, false, cancel, &mut log)
+        };
+        match outcome {
+            Ok(()) => {}
             Err(failure) => {
                 // A stop between retries is not a failed copy.
                 if failure.message == "stopped" {
                     report.stopped = true;
                     break;
                 }
-                failed.push(failure);
+                failed.push(RetryCopy {
+                    failure,
+                    file_index,
+                    planned: op.bytes,
+                });
             }
         }
     }
@@ -121,49 +208,118 @@ pub fn execute(
             failed.len(),
             if failed.len() == 1 { "copy" } else { "copies" }
         ));
-        for failure in failed {
+        for item in failed {
             if cancel.load(Ordering::Relaxed) {
                 report.stopped = true;
-                report.errors.push(failure);
+                report.errors.push(item.failure);
                 continue;
             }
-            let (from_root, to_root) = if failure.direction == "A→B" {
+            let (from_root, to_root) = if item.failure.direction == "A→B" {
                 (root_a, root_b)
             } else {
                 (root_b, root_a)
             };
-            progress(done, total, &failure.rel);
-            match copy_with_retry(
+            let op = rsyncstat_plan::CopyOp {
+                rel: item.failure.rel.clone(),
+                bytes: item.planned,
+            };
+            let job = FileJob {
+                file_index: item.file_index,
+                file_count,
+                plan_total,
+                op: &op,
                 from_root,
                 to_root,
-                &failure.rel,
-                failure.direction,
-                cancel,
-                &mut log,
-            ) {
-                Ok(Placed::Copied { bytes, .. }) => {
-                    report.copied += 1;
-                    report.bytes += bytes;
-                    report.recovered += 1;
-                }
-                Ok(Placed::Skipped) => report.skipped += 1,
-                Ok(Placed::Mismatch) => report.mismatched.push(Mismatch {
-                    rel: failure.rel.clone(),
-                    direction: failure.direction,
-                }),
-                Err(err) => {
-                    if err.message == "stopped" {
-                        report.stopped = true;
-                    } else {
-                        report.errors.push(err);
-                    }
+                direction: item.failure.direction,
+            };
+            let outcome = {
+                let mut state = RunState {
+                    report: &mut report,
+                    bytes_written: &mut bytes_written,
+                    plan_accounted: &mut plan_accounted,
+                };
+                run_file(&mut out, &mut state, &job, true, cancel, &mut log)
+            };
+            if let Err(err) = outcome {
+                if err.message == "stopped" {
+                    report.stopped = true;
+                } else {
+                    report.errors.push(err);
                 }
             }
         }
     } else {
-        report.errors = failed;
+        report.errors = failed.into_iter().map(|item| item.failure).collect();
     }
     report
+}
+
+/// Copy one planned file, reporting byte progress. A later pass counts as recovered.
+fn run_file<F: FnMut(&TransferProgress)>(
+    out: &mut ProgressOut<'_, F>,
+    state: &mut RunState<'_>,
+    job: &FileJob<'_>,
+    retry_pass: bool,
+    cancel: &AtomicBool,
+    log: &mut impl FnMut(String),
+) -> Result<(), CopyFailure> {
+    let file_total = source_len(job.from_root, &job.op.rel).unwrap_or(job.op.bytes);
+    let base = TransferProgress {
+        file_index: job.file_index,
+        file_count: job.file_count,
+        rel: job.op.rel.clone(),
+        file_done: 0,
+        file_total,
+        file_settled: false,
+        bytes_written: *state.bytes_written,
+        plan_done: *state.plan_accounted,
+        plan_total: job.plan_total,
+    };
+    out.emit(&base, true);
+    let committed = *state.bytes_written;
+    let accounted = *state.plan_accounted;
+    let planned = job.op.bytes;
+    let placed = copy_with_retry(
+        job.from_root,
+        job.to_root,
+        &job.op.rel,
+        job.direction,
+        cancel,
+        log,
+        &mut |copied| {
+            let plan_done = accounted.saturating_add(portion(planned, copied, file_total));
+            out.emit(
+                &base.at(copied, false, committed + copied, plan_done),
+                copied == 0,
+            );
+        },
+    )?;
+    match &placed {
+        Placed::Copied { bytes, recovered } => {
+            *state.bytes_written += bytes;
+            state.report.copied += 1;
+            state.report.bytes += bytes;
+            if *recovered || retry_pass {
+                state.report.recovered += 1;
+            }
+        }
+        Placed::Skipped => state.report.skipped += 1,
+        Placed::Mismatch => state.report.mismatched.push(Mismatch {
+            rel: job.op.rel.clone(),
+            direction: job.direction,
+        }),
+    }
+    *state.plan_accounted = state.plan_accounted.saturating_add(job.op.bytes);
+    out.emit(
+        &base.at(
+            file_total,
+            true,
+            *state.bytes_written,
+            *state.plan_accounted,
+        ),
+        true,
+    );
+    Ok(())
 }
 
 /// Run [`execute`] on a background thread and stream [`SyncEvent`]s.
@@ -188,12 +344,8 @@ pub fn spawn_sync(
             &root_b,
             &plan,
             &cancel,
-            |done, total, rel| {
-                let _ = tx.send(SyncEvent::Progress {
-                    done,
-                    total,
-                    rel: rel.to_string(),
-                });
+            |snap| {
+                let _ = tx.send(SyncEvent::Progress(snap.clone()));
             },
             |line| {
                 const MAX_LOG_LINES: usize = 200;
@@ -236,6 +388,7 @@ fn copy_with_retry(
     direction: &'static str,
     cancel: &AtomicBool,
     log: &mut impl FnMut(String),
+    on_bytes: &mut dyn FnMut(u64),
 ) -> Result<Placed, CopyFailure> {
     let mut attempt = 0u32;
     loop {
@@ -248,7 +401,10 @@ fn copy_with_retry(
             });
         }
         attempt += 1;
-        match place_file(from_root, to_root, rel) {
+        if attempt > 1 {
+            on_bytes(0);
+        }
+        match place_file(from_root, to_root, rel, on_bytes) {
             Ok(Placed::Copied { bytes, .. }) => {
                 if attempt > 1 {
                     log(format!(
@@ -325,7 +481,12 @@ fn retry_wait(attempt: u32, err: &io::Error) -> Option<Duration> {
 
 /// Copy `rel` when the destination is absent. An existing file is hashed and
 /// either skipped or reported. It is never replaced.
-fn place_file(from_root: &Path, to_root: &Path, rel: &str) -> io::Result<Placed> {
+fn place_file(
+    from_root: &Path,
+    to_root: &Path,
+    rel: &str,
+    on_bytes: &mut dyn FnMut(u64),
+) -> io::Result<Placed> {
     let rel_path = safe_rel(rel).ok_or_else(|| {
         io::Error::new(io::ErrorKind::InvalidInput, "refusing unsafe relative path")
     })?;
@@ -348,7 +509,7 @@ fn place_file(from_root: &Path, to_root: &Path, rel: &str) -> io::Result<Placed>
     // A leftover temp from an earlier attempt makes macOS clonefile return
     // "file exists" instead of replacing it.
     let _ = fs::remove_file(&tmp);
-    let bytes = match fs::copy(&from, &tmp) {
+    let bytes = match stream_copy(&from, &tmp, on_bytes) {
         Ok(bytes) => bytes,
         Err(err) => {
             let _ = fs::remove_file(&tmp);
@@ -456,6 +617,46 @@ fn write_mismatch_list(path: &Path, items: &[Mismatch]) -> io::Result<()> {
     fs::write(path, body)
 }
 
+/// Copy `from` onto `tmp`, reporting the running byte count. The caller removes `tmp` on error.
+fn stream_copy(from: &Path, tmp: &Path, on_bytes: &mut dyn FnMut(u64)) -> io::Result<u64> {
+    let mut reader = File::open(from)?;
+    let mut writer = File::create(tmp)?;
+    let mut buf = vec![0u8; COPY_BUFFER];
+    let mut copied = 0u64;
+    loop {
+        let n = match reader.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(err),
+        };
+        writer.write_all(&buf[..n])?;
+        copied += u64::try_from(n).unwrap_or(u64::MAX);
+        on_bytes(copied);
+    }
+    // Drop the handle before the caller renames. Windows refuses a rename while it is open.
+    drop(writer);
+    if let Ok(perms) = fs::metadata(from).map(|meta| meta.permissions()) {
+        let _ = fs::set_permissions(tmp, perms);
+    }
+    Ok(copied)
+}
+
+/// Share of `planned` bytes represented by `done` of `total` source bytes.
+fn portion(planned: u64, done: u64, total: u64) -> u64 {
+    if planned == 0 || total == 0 || done == 0 {
+        return 0;
+    }
+    let done = u128::from(done.min(total));
+    ((u128::from(planned) * done) / u128::from(total)) as u64
+}
+
+fn source_len(root: &Path, rel: &str) -> Option<u64> {
+    let rel_path = safe_rel(rel)?;
+    let meta = fs::metadata(root.join(rel_path)).ok()?;
+    meta.is_file().then_some(meta.len())
+}
+
 fn safe_rel(rel: &str) -> Option<PathBuf> {
     if rel.is_empty() {
         return None;
@@ -507,7 +708,7 @@ mod tests {
             &b,
             &plan,
             &AtomicBool::new(false),
-            |_, _, _| {},
+            |_| {},
             |line| lines.push(line),
         );
         assert_eq!(report.copied, 1);
@@ -544,7 +745,7 @@ mod tests {
             &b,
             &plan,
             &AtomicBool::new(false),
-            |_, _, _| {},
+            |_| {},
             |line| lines.push(line),
         );
         let _ = fs::remove_dir_all(&root);
@@ -591,8 +792,8 @@ mod tests {
             &b,
             &plan,
             &cancel,
-            |done, _, _| {
-                if done >= 1 {
+            |progress| {
+                if progress.file_index >= 1 {
                     cancel.store(true, Ordering::Relaxed);
                 }
             },
@@ -646,7 +847,7 @@ mod tests {
             &b,
             &plan,
             &AtomicBool::new(false),
-            |_, _, _| {},
+            |_| {},
             |line| lines.push(line),
         );
         assert_eq!(report.copied, 0);
@@ -679,7 +880,7 @@ mod tests {
             }],
             ..SyncPlan::default()
         };
-        let report = execute(&a, &b, &plan, &AtomicBool::new(false), |_, _, _| {}, |_| {});
+        let report = execute(&a, &b, &plan, &AtomicBool::new(false), |_| {}, |_| {});
         assert_eq!(report.copied, 0);
         assert_eq!(report.skipped, 0);
         assert_eq!(report.mismatched.len(), 1);
@@ -690,6 +891,89 @@ mod tests {
         let saved = fs::read_to_string(&list).unwrap();
         assert!(saved.contains("A→B chapter.json"));
         assert!(!saved.contains("destination"));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn portion_scales_planned_bytes_and_caps_at_the_file() {
+        assert_eq!(portion(0, 10, 10), 0);
+        assert_eq!(portion(100, 0, 50), 0);
+        assert_eq!(portion(100, 50, 0), 0);
+        assert_eq!(portion(100, 50, 100), 50);
+        assert_eq!(portion(100, 100, 100), 100);
+        assert_eq!(portion(100, 250, 100), 100);
+        assert_eq!(portion(10, 1, 3), 3);
+    }
+
+    #[test]
+    fn stream_copy_reports_each_buffer_and_keeps_the_bytes() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("rsyncstat-stream-{nanos}"));
+        fs::create_dir_all(&root).unwrap();
+        let src = root.join("src.bin");
+        let dst = root.join("dst.bin");
+        let mut body = vec![0u8; COPY_BUFFER + 32];
+        for (i, byte) in body.iter_mut().enumerate() {
+            *byte = u8::try_from(i % 251).unwrap_or(0);
+        }
+        fs::write(&src, &body).unwrap();
+        let mut marks = Vec::new();
+        let copied = stream_copy(&src, &dst, &mut |n| marks.push(n)).unwrap();
+        assert_eq!(copied, body.len() as u64);
+        assert!(
+            marks.len() >= 2,
+            "expected a report per buffer, got {marks:?}"
+        );
+        assert_eq!(*marks.last().unwrap(), copied);
+        assert!(marks.windows(2).all(|pair| pair[1] > pair[0]));
+        assert_eq!(fs::read(&dst).unwrap(), body);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn identical_file_settles_without_counting_written_bytes() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("rsyncstat-skip-bytes-{nanos}"));
+        let a = root.join("a");
+        let b = root.join("b");
+        fs::create_dir_all(&a).unwrap();
+        fs::create_dir_all(&b).unwrap();
+        fs::write(a.join("chapter.json"), b"{\"act\":2}").unwrap();
+        fs::write(b.join("chapter.json"), b"{\"act\":2}").unwrap();
+        let plan = SyncPlan {
+            a_to_b: vec![CopyOp {
+                rel: "chapter.json".into(),
+                bytes: 9,
+            }],
+            ..SyncPlan::default()
+        };
+        let mut settled = None;
+        let report = execute(
+            &a,
+            &b,
+            &plan,
+            &AtomicBool::new(false),
+            |progress| {
+                if progress.file_settled {
+                    settled = Some(progress.clone());
+                }
+            },
+            |_| {},
+        );
+        let settled = settled.expect("file settles");
+        assert_eq!(report.skipped, 1);
+        assert_eq!(report.bytes, 0);
+        assert_eq!(settled.bytes_written, 0);
+        assert_eq!(settled.plan_done, 9);
+        assert_eq!(settled.plan_total, 9);
+        assert_eq!(settled.file_total, 9);
+        assert!(settled.file_settled);
         let _ = fs::remove_dir_all(&root);
     }
 }
