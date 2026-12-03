@@ -255,6 +255,7 @@ impl RsyncStatApp {
         let (Some(root_a), Some(root_b)) = (self.source.root.clone(), self.target.root.clone())
         else {
             self.sync_status = "Choose both folders before syncing.".to_string();
+            self.transfer.finish();
             return;
         };
         if let Some(cancel) = self.sync_cancel.take() {
@@ -264,6 +265,12 @@ impl RsyncStatApp {
         self.sync_cancel = Some(Arc::clone(&cancel));
         self.syncing = true;
         self.sync_stop_requested = false;
+        let plan_bytes = plan.copy_bytes();
+        if self.transfer.is_active() {
+            self.transfer.continue_with(plan_bytes);
+        } else {
+            self.transfer.begin(plan_bytes);
+        }
         self.dest_refresh_at = Some(Instant::now() + DEST_REFRESH_EVERY);
         self.recovery_lines.clear();
         self.mismatched_files.clear();
@@ -316,10 +323,16 @@ impl RsyncStatApp {
         let mut active = false;
         loop {
             match rx.try_recv() {
-                Ok(SyncEvent::Progress { done, total, rel }) => {
+                Ok(SyncEvent::Progress(progress)) => {
                     active = true;
-                    self.sync_status =
-                        format!("Syncing {done}/{total} — {rel}{}", self.queue_suffix());
+                    self.transfer.apply(&progress);
+                    self.sync_status = format!(
+                        "Syncing {}/{} — {}{}",
+                        progress.file_index,
+                        progress.file_count,
+                        progress.rel,
+                        self.queue_suffix()
+                    );
                 }
                 Ok(SyncEvent::Log(line)) => {
                     active = true;
@@ -385,7 +398,10 @@ impl RsyncStatApp {
                         self.rescan_open_folders();
                     }
                     if !stopped && had_queued {
+                        self.transfer.note_copied(report.bytes);
                         self.start_next_queued_copy();
+                    } else {
+                        self.transfer.finish();
                     }
                     break;
                 }
@@ -393,6 +409,7 @@ impl RsyncStatApp {
                 Err(TryRecvError::Disconnected) => {
                     self.syncing = false;
                     self.sync_cancel = None;
+                    self.transfer.finish();
                     self.sync_status = if self.sync_stop_requested {
                         "Sync stopped. Run sync to copy what is left.".to_string()
                     } else {

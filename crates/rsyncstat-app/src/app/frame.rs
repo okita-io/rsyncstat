@@ -108,6 +108,19 @@ impl eframe::App for RsyncStatApp {
             bottom: 8,
         });
 
+        if self.transfer.is_active() || !self.copy_queue.is_empty() {
+            let view = self
+                .transfer
+                .view(self.copy_queue.pending_bytes(), Instant::now());
+            let transfer_frame =
+                egui::Frame::side_top_panel(ui.style()).inner_margin(egui::Margin::symmetric(8, 3));
+            egui::Panel::top("transfer")
+                .frame(transfer_frame)
+                .show(ui, |ui| {
+                    draw_transfer_strip(ui, &view);
+                });
+        }
+
         egui::Panel::top("menu").frame(panel_frame).show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.weak(&self.sync_status);
@@ -658,6 +671,37 @@ impl RsyncStatApp {
                 self.start_sync();
             }
         }
+    }
+}
+
+/// Thin current-file bar, thin queue bar, then speed, estimates and percents.
+fn draw_transfer_strip(ui: &mut egui::Ui, view: &super::transfer::TransferView) {
+    ui.spacing_mut().item_spacing.y = 2.0;
+    let file_tip = if view.rel.is_empty() {
+        "Current file".to_string()
+    } else {
+        view.rel.clone()
+    };
+    thin_progress(ui, view.file_fraction as f32, &file_tip);
+    thin_progress(ui, view.queue_fraction as f32, "Queue");
+    ui.label(egui::RichText::new(&view.line).small().weak());
+}
+
+fn thin_progress(ui: &mut egui::Ui, fraction: f32, tip: &str) {
+    let width = ui.available_width();
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 4.0), Sense::hover());
+    let track = ui.visuals().widgets.inactive.bg_fill;
+    let fill = ui.visuals().selection.bg_fill;
+    let radius = egui::CornerRadius::same(1);
+    ui.painter().rect_filled(rect, radius, track);
+    let mut done = rect;
+    let span = rect.width() * fraction.clamp(0.0, 1.0);
+    done.max.x = (done.min.x + span).min(rect.max.x);
+    if span > 0.5 {
+        ui.painter().rect_filled(done, radius, fill);
+    }
+    if !tip.is_empty() {
+        response.on_hover_text(tip);
     }
 }
 

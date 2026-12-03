@@ -89,7 +89,7 @@ fn run(sb: &Sandbox, plan: &SyncPlan) -> sync::SyncReport {
         &sb.b(),
         plan,
         &AtomicBool::new(false),
-        |_, _, _| {},
+        |_| {},
         |_| {},
     )
 }
@@ -354,7 +354,7 @@ fn cancel_before_start_copies_nothing() {
     write(&sb.a(), "b.txt", b"2");
     let p = plan(&sb, &no_rules());
     let cancel = AtomicBool::new(true);
-    let report = execute(&sb.a(), &sb.b(), &p, &cancel, |_, _, _| {}, |_| {});
+    let report = execute(&sb.a(), &sb.b(), &p, &cancel, |_| {}, |_| {});
     assert!(report.stopped);
     assert_eq!(report.copied, 0);
     assert!(all_files(&sb.b()).is_empty());
@@ -377,8 +377,8 @@ fn cancel_mid_run_stops_between_files_and_leaves_whole_files() {
         &sb.b(),
         &p,
         &cancel,
-        |done, _, _| {
-            if done == 3 {
+        |progress| {
+            if progress.file_index == 3 {
                 cancel.store(true, Ordering::Relaxed);
             }
         },
@@ -404,21 +404,44 @@ fn progress_reports_every_file_in_order_with_a_stable_total() {
         write(&sb.a(), &format!("{name}.txt"), b"x");
     }
     let p = plan(&sb, &no_rules());
-    let mut seen = Vec::new();
+    let mut started = Vec::new();
+    let mut settled = Vec::new();
     execute(
         &sb.a(),
         &sb.b(),
         &p,
         &AtomicBool::new(false),
-        |done, total, rel| seen.push((done, total, rel.to_string())),
+        |progress| {
+            assert_eq!(progress.file_count, 3);
+            assert_eq!(progress.plan_total, 3);
+            if progress.file_done == 0 && !progress.file_settled {
+                started.push((progress.file_index, progress.rel.clone()));
+            }
+            if progress.file_settled {
+                settled.push((
+                    progress.rel.clone(),
+                    progress.file_done,
+                    progress.bytes_written,
+                    progress.plan_done,
+                ));
+            }
+        },
         |_| {},
     );
     assert_eq!(
-        seen,
+        started,
         vec![
-            (1, 3, "a.txt".to_string()),
-            (2, 3, "b.txt".to_string()),
-            (3, 3, "c.txt".to_string())
+            (1, "a.txt".to_string()),
+            (2, "b.txt".to_string()),
+            (3, "c.txt".to_string())
+        ]
+    );
+    assert_eq!(
+        settled,
+        vec![
+            ("a.txt".to_string(), 1, 1, 1),
+            ("b.txt".to_string(), 1, 2, 2),
+            ("c.txt".to_string(), 1, 3, 3),
         ]
     );
 }
@@ -445,9 +468,11 @@ fn spawn_sync_streams_progress_then_finishes() {
             .recv_timeout(Duration::from_secs(20))
             .expect("sync stalled")
         {
-            SyncEvent::Progress { total, .. } => {
-                assert_eq!(total, 2);
-                progress += 1;
+            SyncEvent::Progress(snap) => {
+                assert_eq!(snap.file_count, 2);
+                if snap.file_settled {
+                    progress += 1;
+                }
             }
             SyncEvent::Log(_) => {}
             SyncEvent::Finished(report) => break report,
