@@ -28,4 +28,4 @@ rfd = "0.18"
 crossbeam-channel = "0.5"
 num_cpus = "1"
 # Single `windows` version for wgpu-hal 30 + gpu-allocator 0.28 (DX12); see README.
-windows = "0.62.2"
+windows = "0.101.0"
