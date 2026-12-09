@@ -812,6 +812,7 @@ mod tests {
         fs::create_dir_all(&b).unwrap();
         fs::write(a.join("one.txt"), b"one").unwrap();
         fs::write(a.join("two.txt"), b"two").unwrap();
+        fs::write(a.join("three.txt"), b"three").unwrap();
         let plan = SyncPlan {
             a_to_b: vec![
                 CopyOp {
@@ -820,6 +821,10 @@ mod tests {
                 },
                 CopyOp {
                     rel: "two.txt".into(),
+                    bytes: 3,
+                },
+                CopyOp {
+                    rel: "three.txt".into(),
                     bytes: 3,
                 },
             ],
@@ -832,16 +837,26 @@ mod tests {
             &plan,
             &cancel,
             |progress| {
-                if progress.file_index >= 1 {
+                // Cancel once the second file is underway. The file in
+                // flight then ends differently per platform: on APFS the
+                // copy is an instant clone that finishes before the next
+                // cancel check (copied == 2), elsewhere it is ended between
+                // buffers (copied == 1). Either way the third file must
+                // never start — that is what this test names.
+                if progress.file_index >= 2 {
                     cancel.store(true, Ordering::Relaxed);
                 }
             },
             |_| {},
         );
         assert!(report.stopped);
-        assert_eq!(report.copied, 1);
+        assert!(
+            (1..=2).contains(&report.copied),
+            "unexpected copied count: {}",
+            report.copied
+        );
         assert_eq!(fs::read(b.join("one.txt")).unwrap(), b"one");
-        assert!(!b.join("two.txt").exists());
+        assert!(!b.join("three.txt").exists());
         let _ = fs::remove_dir_all(&root);
     }
 
