@@ -46,7 +46,9 @@ pub fn type_legend(ui: &mut egui::Ui, rows: &[(FileTypeId, u64)]) {
             let (rect, _) = ui.allocate_exact_size(Vec2::new(12.0, 12.0), Sense::hover());
             ui.painter()
                 .rect_filled(rect, 0.0, color_from_rgb(id.color_rgb()));
-            ui.label(format!("{}  {}", id.label(), format_size(*bytes)));
+            // A long extension has no spaces to wrap on. An unwrapped label
+            // would become the left column's minimum width.
+            ui.add(egui::Label::new(format!("{}  {}", id.label(), format_size(*bytes))).truncate());
         });
     }
 }
