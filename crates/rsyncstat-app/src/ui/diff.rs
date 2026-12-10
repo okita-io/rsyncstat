@@ -31,7 +31,12 @@ pub fn size_diff_view(ui: &mut egui::Ui, diff: &rsyncstat_plan::DirectoryDiff) {
         .max_height(168.0)
         .show(ui, |ui| {
             for entry in diff.entries.iter().take(shown) {
-                ui.label(format!("{}  {}", entry.name, on_side(entry.a_minus_b())));
+                // Folder names often have no spaces. Truncate so a long one
+                // cannot become the left column's minimum width.
+                ui.add(
+                    egui::Label::new(format!("{}  {}", entry.name, on_side(entry.a_minus_b())))
+                        .truncate(),
+                );
             }
         });
     if diff.entries.len() > shown {

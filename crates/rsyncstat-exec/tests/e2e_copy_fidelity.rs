@@ -180,7 +180,12 @@ fn finder_tags_survive_a_sync_on_macos() {
 #[test]
 fn stop_during_a_big_file_never_leaves_half_a_file() {
     let sb = Sandbox::new("stop");
-    let bytes = write_old(&sb.a(), "big.bin", 4 * 1024 * 1024);
+    // Big enough that the streamed copy outlives several PROGRESS_EVERY (50ms)
+    // throttle windows even on a fast runner: the first mid-file progress emit
+    // lands the cancel, and the next between-buffer check ends the copy. A
+    // 4 MiB file finished inside one window on the CI runners, so the cancel
+    // never fired there and this test only ever passed on macOS.
+    let bytes = write_old(&sb.a(), "big.bin", 256 * 1024 * 1024);
     let cancel = AtomicBool::new(false);
     let report = execute(
         &sb.a(),

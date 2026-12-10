@@ -27,6 +27,29 @@ fn section_split(ui: &mut egui::Ui, tip: &str) -> egui::Response {
     split_resp
 }
 
+/// Draw `add_contents` in the width this column already has.
+///
+/// A side panel stores whatever width its contents report, and it does not
+/// shrink again. A deep folder indent or a long unbroken name would otherwise
+/// push the column wider on every frame and leave it stuck there. The drag
+/// handle still changes the width: that resize is applied before this runs,
+/// so the contents are given the new width and cannot go past it.
+fn confine_column(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui)) {
+    let width = ui.available_width().max(0.0);
+    let available_h = ui.available_height();
+    let height = if available_h.is_finite() {
+        available_h.max(0.0)
+    } else {
+        ui.max_rect().height().max(0.0)
+    };
+    let (slot, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
+    // Keep the parent's scope id so the tree, scroll positions and text fields
+    // do not forget their state. The child only exists to drop a wider min rect.
+    let scope = ui.scope_id();
+    let mut child = ui.new_child(egui::UiBuilder::new().scope_id(scope).max_rect(slot));
+    add_contents(&mut child);
+}
+
 fn section_height(span: f32, fraction: f32) -> f32 {
     let min_section = 64.0;
     let usable = (span - SECTION_BAR_H).max(1.0);
@@ -236,6 +259,7 @@ impl eframe::App for RsyncStatApp {
             .default_size(280.0)
             .frame(panel_frame)
             .show(ui, |ui| {
+                confine_column(ui, |ui| {
                 ui.columns(3, |cols| {
                     {
                         let ui = &mut cols[0];
@@ -548,6 +572,7 @@ impl eframe::App for RsyncStatApp {
                     ui.add_space(4.0);
                     ui::space_legend(ui, &space_tiles);
                 }
+                });
             });
 
         egui::CentralPanel::default()
@@ -755,5 +780,38 @@ mod tests {
     fn info_span_never_goes_negative() {
         assert_eq!(info_span_after_types(20.0, 66.0), 0.0);
         assert_eq!(info_span_after_types(166.0, 66.0), 100.0);
+    }
+
+    /// A side panel keeps a width its contents ask for. The left column must
+    /// not, or a deep tree sticks it open across the window.
+    #[test]
+    fn left_column_does_not_grow_to_fit_its_contents() {
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 900.0));
+        let mut widths = Vec::new();
+        for step in 0..12 {
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(f64::from(step) / 60.0),
+                ..Default::default()
+            };
+            let output = ctx.run_ui(input, |ui| {
+                let panel = egui::Panel::left("tree_panel")
+                    .resizable(true)
+                    .default_size(280.0)
+                    .show(ui, |ui| {
+                        confine_column(ui, |ui| {
+                            ui.set_min_width(1400.0);
+                            ui.label("component_".repeat(80));
+                        });
+                    });
+                widths.push(panel.response.rect.width());
+            });
+            output.drop_without_applying_deltas();
+        }
+        assert!(
+            widths.iter().all(|width| *width <= 280.0 + 4.0),
+            "left column grew to fit its contents: {widths:?}"
+        );
     }
 }

@@ -378,22 +378,29 @@ fn cancel_mid_run_stops_between_files_and_leaves_whole_files() {
         &p,
         &cancel,
         |progress| {
-            if progress.file_index == 3 {
+            // Cancel on file 2's settled emit (always forced, never
+            // throttled), so the stop lands BETWEEN files on every
+            // platform. Cancelling at a file's start or mid-copy ends
+            // differently per platform — an APFS clone finishes before
+            // the next cancel check while a streamed copy is ended
+            // between buffers — and those semantics have their own
+            // dedicated tests.
+            if progress.file_settled && progress.file_index == 2 {
                 cancel.store(true, Ordering::Relaxed);
             }
         },
         |_| {},
     );
     assert!(report.stopped);
-    // The file in flight when the stop landed still completes; later ones do not start.
-    assert_eq!(report.copied, 3);
+    // Files 1 and 2 are whole copies; the run stops before file 3 starts.
+    assert_eq!(report.copied, 2);
     for rel in all_files(&sb.b()) {
         let i: usize = rel[1..3].parse().unwrap();
         assert_eq!(read(&sb.b(), &rel), format!("body {i}").as_bytes());
     }
     // A fresh run finishes the job.
     let rest = run(&sb, &plan(&sb, &no_rules()));
-    assert_eq!(rest.copied, 7);
+    assert_eq!(rest.copied, 8);
     assert_eq!(plan(&sb, &no_rules()).copy_count(), 0);
 }
 
