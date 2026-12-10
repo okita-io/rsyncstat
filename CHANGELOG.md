@@ -5,6 +5,7 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 ## [Unreleased]
 
 ### Fixed
+- The left column keeps its width while a scan runs. Nested folders and long names used to push that column wider, and the wider size stayed after the scan
 - Copies keep the source file's modified time and permissions. On macOS they also keep Finder tags, ACLs and other extended attributes, and a same-volume APFS copy is an instant clone again. The byte-progress copy added in 0.1.1 had dropped all of these
 - Stop now ends a large file between buffers instead of after the whole file. The partly written temp file is removed, and a stop is not reported as a failed copy
 

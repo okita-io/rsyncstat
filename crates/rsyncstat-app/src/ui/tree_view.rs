@@ -58,9 +58,9 @@ pub fn tree_view_with_path(
     }
 
     // The tree remembers the widest row and allocates that on its parent.
-    // The clip rect can be the whole window, so a long name would become the
-    // column's minimum and push the left edge right. Stay inside the width
-    // this column was given.
+    // Indent grows with folder depth, and a long name lays out at full width
+    // when the clip rect is the whole window. Either one becomes this column's
+    // minimum and pushes the left edge right. Stay inside the width given here.
     let allotted = ui.max_rect().width();
     let visible = ui.clip_rect().width();
     let column = match (allotted.is_finite(), visible.is_finite()) {
@@ -77,6 +77,24 @@ pub fn tree_view_with_path(
         0.0
     };
     let selected_path = selected.clone();
+    // Build the tree in a child. Once indent passes the column, the tree's own
+    // allocation is wider than `max_width`, and adopting that width is what
+    // grows the column. Report only the column width to the parent. Height
+    // still comes from the rows so the list can scroll.
+    let origin = ui.cursor().min;
+    let host_h = {
+        let available = ui.available_height();
+        if available.is_finite() {
+            available.max(min_height).max(1.0)
+        } else {
+            min_height.max(1.0)
+        }
+    };
+    let mut tree_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(Rect::from_min_size(origin, Vec2::new(min_width, host_h)))
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+    );
     let (_response, actions) = TreeView::new(tree_id)
         .allow_drag_and_drop(false)
         .allow_multi_selection(false)
@@ -87,7 +105,7 @@ pub fn tree_view_with_path(
         .min_height(min_height)
         .row_layout(RowLayout::Compact)
         .override_striped(Some(false))
-        .show_state(ui, &mut state, |builder| {
+        .show_state(&mut tree_ui, &mut state, |builder| {
             let mut rows = TreeRows {
                 hover,
                 partner_highlight_rel,
@@ -96,6 +114,10 @@ pub fn tree_view_with_path(
             };
             add_tree_node(builder, node, path, &mut rows, true);
         });
+    let height = tree_ui.min_rect().height().max(0.0);
+    // Size only. A hover widget here would sit on top of the rows and take
+    // their clicks.
+    ui.advance_cursor_after_rect(Rect::from_min_size(origin, Vec2::new(min_width, height)));
     state.store(ui, tree_id);
 
     for action in actions {
@@ -490,6 +512,65 @@ mod tests {
         assert!(
             widths.iter().all(|width| *width <= 280.0 + 4.0),
             "left panel grew across frames: {widths:?}"
+        );
+    }
+
+    /// A chain of open folders. `path` is the leaf, including the root name,
+    /// which is what the tree uses as a row id.
+    fn deep_file_tree(depth: usize) -> (TreeNode, Vec<String>) {
+        fn nest(level: usize, depth: usize, path: &mut Vec<String>) -> TreeNode {
+            let name = format!("level{level}_directory");
+            path.push(name.clone());
+            let mut dir = TreeNode::new_dir(name);
+            if level + 1 == depth {
+                let file = format!("{}notes.txt", "component_".repeat(12));
+                path.push(file.clone());
+                dir.children.push(TreeNode::file(file, 12));
+            } else {
+                dir.children.push(nest(level + 1, depth, path));
+            }
+            dir
+        }
+        let mut path = vec!["stories".to_string()];
+        let mut root = TreeNode::new_dir("stories");
+        root.children.push(nest(0, depth, &mut path));
+        (root, path)
+    }
+
+    #[test]
+    fn deep_folders_do_not_widen_the_directory_tree() {
+        let ctx = egui::Context::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, 900.0));
+        let (root, leaf) = deep_file_tree(40);
+        let mut selected = Some(leaf);
+        let mut hover = None;
+        let mut widths = Vec::new();
+        for step in 0..4 {
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(f64::from(step) / 60.0),
+                ..Default::default()
+            };
+            let output = ctx.run_ui(input, |ui| {
+                let (slot, _) = ui.allocate_exact_size(Vec2::new(280.0, 320.0), Sense::hover());
+                let inner = ui.scope_builder(egui::UiBuilder::new().max_rect(slot), |ui| {
+                    tree_view_with_path(
+                        ui,
+                        &root,
+                        &["stories".to_string()],
+                        &mut selected,
+                        &mut hover,
+                        None,
+                        None,
+                    );
+                });
+                widths.push(inner.response.rect.width());
+            });
+            output.drop_without_applying_deltas();
+        }
+        assert!(
+            widths.iter().all(|width| *width <= 280.0 + 4.0),
+            "open folders widened the directory tree: {widths:?}"
         );
     }
 }
